@@ -1,0 +1,43 @@
+# Production overrides
+
+namespace: targets-app
+
+web:
+  replicaCount: 3
+  image:
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+mysql:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+  persistence:
+    size: 10Gi
+
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+  hosts:
+    - host: target.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: target-example-com-tls
+      hosts:
+        - target.example.com
+

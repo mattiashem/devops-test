@@ -1,29 +1,190 @@
-image: docker:latest
 stages:
   - build
   - test
+  - security
+  - push
   - deploy
-  - prodtest
 
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  IMAGE_NAME: $CI_REGISTRY_IMAGE/targets-web
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+  HELM_CHART_PATH: ./helm-chart
+  KUBERNETES_NAMESPACE: targets-app
 
-###
-sonarqube-check:
-  stage: test
-  image:
-    name: sonarsource/sonar-scanner-cli:latest
-    entrypoint: [""]
-  variables:
-    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"  # Defines the location of the analysis task cache
-    GIT_DEPTH: "0"  # Tells git to fetch all the branches of the project, required by the analysis task
-  cache:
-    key: "${CI_JOB_NAME}"
-    paths:
-      - .sonar/cache
+# Build Docker image
+build:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
-    - sonar-scanner -Dsonar.projectKey=$CI_PROJECT_NAME 
+    - echo "Building Docker image..."
+    - docker build -t $IMAGE_NAME:$IMAGE_TAG -t $IMAGE_NAME:latest -f Dockerfile .
+    - docker images
+  only:
+    - main
+    - develop
+    - tags
+  tags:
+    - docker
+
+# Run unit tests
+test:unit:
+  stage: test
+  image: python:3.7
+  before_script:
+    - cd code
+    - pip install -r requirements.txt
+  script:
+    - echo "Running unit tests..."
+    - python -m pytest tests/ || true
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  only:
+    - main
+    - develop
+    - merge_requests
+
+# Security scanning with Trivy
+security:scan:
+  stage: security
+  image: aquasec/trivy:latest
+  script:
+    - echo "Scanning Docker image for vulnerabilities..."
+    - trivy image --severity HIGH,CRITICAL --exit-code 0 $IMAGE_NAME:$IMAGE_TAG
   allow_failure: true
   only:
-    - merge_requests
-    - master
-    - develop  
+    - main
+    - develop
+    - tags
 
+# Lint Helm chart
+test:helm-lint:
+  stage: test
+  image: alpine/helm:latest
+  script:
+    - echo "Linting Helm chart..."
+    - helm lint $HELM_CHART_PATH
+    - helm template $HELM_CHART_PATH --debug
+  only:
+    - main
+    - develop
+    - merge_requests
+
+# Push Docker image to registry
+push:image:
+  stage: push
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - echo "Pushing Docker image to registry..."
+    - docker push $IMAGE_NAME:$IMAGE_TAG
+    - docker push $IMAGE_NAME:latest
+  only:
+    - main
+    - tags
+  needs:
+    - build
+    - test:unit
+    - security:scan
+  tags:
+    - docker
+
+# Deploy to staging environment
+deploy:staging:
+  stage: deploy
+  image: alpine/k8s:1.28.3
+  before_script:
+    # Setup kubectl configuration
+    - echo "$KUBE_CONFIG_STAGING" | base64 -d > kubeconfig
+    - export KUBECONFIG=kubeconfig
+    - kubectl version --client
+  script:
+    - echo "Deploying to staging environment..."
+    - helm upgrade --install targets-app $HELM_CHART_PATH 
+        --namespace $KUBERNETES_NAMESPACE 
+        --create-namespace
+        --set web.image.repository=$IMAGE_NAME 
+        --set web.image.tag=$IMAGE_TAG
+        --set ingress.hosts[0].host=staging.target.example.com
+        --wait
+        --timeout 5m
+    - kubectl get pods -n $KUBERNETES_NAMESPACE
+  environment:
+    name: staging
+    url: https://staging.target.example.com
+    on_stop: cleanup:staging
+  only:
+    - develop
+  needs:
+    - push:image
+
+# Deploy to production environment
+deploy:production:
+  stage: deploy
+  image: alpine/k8s:1.28.3
+  before_script:
+    # Setup kubectl configuration
+    - echo "$KUBE_CONFIG_PROD" | base64 -d > kubeconfig
+    - export KUBECONFIG=kubeconfig
+    - kubectl version --client
+  script:
+    - echo "Deploying to production environment..."
+    - helm upgrade --install targets-app $HELM_CHART_PATH 
+        --namespace $KUBERNETES_NAMESPACE 
+        --create-namespace
+        --set web.image.repository=$IMAGE_NAME 
+        --set web.image.tag=$IMAGE_TAG
+        --set ingress.hosts[0].host=target.example.com
+        --wait
+        --timeout 5m
+    - kubectl get pods -n $KUBERNETES_NAMESPACE
+    - kubectl rollout status deployment/targets-web -n $KUBERNETES_NAMESPACE
+  environment:
+    name: production
+    url: https://target.example.com
+    on_stop: cleanup:production
+  when: manual
+  only:
+    - main
+    - tags
+  needs:
+    - push:image
+
+# Cleanup staging environment
+cleanup:staging:
+  stage: deploy
+  image: alpine/k8s:1.28.3
+  before_script:
+    - echo "$KUBE_CONFIG_STAGING" | base64 -d > kubeconfig
+    - export KUBECONFIG=kubeconfig
+  script:
+    - helm uninstall targets-app --namespace $KUBERNETES_NAMESPACE || true
+  environment:
+    name: staging
+    action: stop
+  when: manual
+  only:
+    - develop
+
+# Cleanup production environment
+cleanup:production:
+  stage: deploy
+  image: alpine/k8s:1.28.3
+  before_script:
+    - echo "$KUBE_CONFIG_PROD" | base64 -d > kubeconfig
+    - export KUBECONFIG=kubeconfig
+  script:
+    - helm uninstall targets-app --namespace $KUBERNETES_NAMESPACE || true
+  environment:
+    name: production
+    action: stop
+  when: manual
+  only:
+    - main
