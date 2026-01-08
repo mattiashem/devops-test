@@ -1,0 +1,100 @@
+#Default values file
+namespace: targets-app
+
+# Web app
+web:
+  name: targets-web
+  replicaCount: 2
+  image:
+    repository: targets-web
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 80
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  env:
+    id: "1234"
+  healthCheck:
+    liveness:
+      path: /health
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /ready
+      initialDelaySeconds: 15
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+
+# MySQL
+mysql:
+  name: mysql
+  replicaCount: 1
+  image:
+    repository: mysql
+    tag: "8.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 3306
+    targetPort: 3306
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  persistence:
+    enabled: true
+    storageClass: standard
+    size: 5Gi
+    accessMode: ReadWriteOnce
+  database:
+    name: targets
+    user: targets
+# Secrets should be managed via sealed secrets or external secret managers in production going with this option since its local.
+
+# Ingress config
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+  hosts:
+    - host: target.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: target-example-com-tls
+      hosts:
+        - target.example.com
+
+# ServiceAccount
+serviceAccount:
+  create: true
+  name: targets-app
+
+# Security Context
+securityContext:
+  runAsNonRoot: false
+  runAsUser: 1000
+  fsGroup: 1000
+
+# Pod Security Context
+podSecurityContext:
+  fsGroup: 1000
+

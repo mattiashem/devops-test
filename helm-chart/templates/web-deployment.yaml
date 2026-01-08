@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.web.name }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "targets-app.web.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.web.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: {{ .Values.web.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.web.name }}
+        {{- include "targets-app.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "targets-app.serviceAccountName" . }}
+      containers:
+      - name: web
+        image: "{{ .Values.web.image.repository }}:{{ .Values.web.image.tag }}"
+        imagePullPolicy: {{ .Values.web.image.pullPolicy }}
+        ports:
+        - containerPort: {{ .Values.web.service.targetPort }}
+          name: http
+          protocol: TCP
+        env:
+        - name: MYSQL_HOST
+          value: {{ .Values.mysql.name | quote }}
+        - name: MYSQL_DATABASE
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.mysql.name }}-secret
+              key: MYSQL_DATABASE
+        - name: MYSQL_USER
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.mysql.name }}-secret
+              key: MYSQL_USER
+        - name: MYSQL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.mysql.name }}-secret
+              key: MYSQL_PASSWORD
+        - name: ID
+          value: {{ .Values.web.env.id | quote }}
+        resources:
+          {{- toYaml .Values.web.resources | nindent 10 }}
+        livenessProbe:
+          httpGet:
+            path: {{ .Values.web.healthCheck.liveness.path }}
+            port: {{ .Values.web.service.targetPort }}
+            scheme: HTTP
+          initialDelaySeconds: {{ .Values.web.healthCheck.liveness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.web.healthCheck.liveness.periodSeconds }}
+          timeoutSeconds: {{ .Values.web.healthCheck.liveness.timeoutSeconds }}
+          failureThreshold: {{ .Values.web.healthCheck.liveness.failureThreshold }}
+        readinessProbe:
+          httpGet:
+            path: {{ .Values.web.healthCheck.readiness.path }}
+            port: {{ .Values.web.service.targetPort }}
+            scheme: HTTP
+          initialDelaySeconds: {{ .Values.web.healthCheck.readiness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.web.healthCheck.readiness.periodSeconds }}
+          timeoutSeconds: {{ .Values.web.healthCheck.readiness.timeoutSeconds }}
+          failureThreshold: {{ .Values.web.healthCheck.readiness.failureThreshold }}
+
